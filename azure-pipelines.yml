@@ -1,0 +1,78 @@
+# Starter pipeline
+# Start with a minimal pipeline that you can customize to build and deploy your code.
+# Add steps that build, run tests, deploy, and more:
+# https://aka.ms/yaml
+
+trigger:
+  branches:
+    include:
+      - main
+
+pool:
+  name: 'Default'    # your self-hosted agent pool
+
+variables:
+  TF_WORKING_DIR: '.'            # path in repo where .tf files live
+  TF_BACKEND_KEY: 'terraform.tfstate'
+  TF_BACKEND_RG: 'terraformstaterg'     # informational; backend config used below
+  TF_STORAGE_ACCOUNT: 'horsemenstorage'
+  TF_CONTAINER: 'tfstate'
+
+stages:
+- stage: Plan
+  displayName: Terraform plan
+  jobs:
+  - job: terraform_plan
+    displayName: Plan
+    steps:
+    - task: TerraformInstaller@1
+      displayName: Install Terraform
+      inputs:
+        terraformVersion: 'latest'
+
+    - task: AzureCLI@2
+      displayName: Terraform init & plan
+      inputs:
+        azureSubscription: 'horsemenserviceconnect'           # your service connection
+        scriptType: 'bash'
+        scriptLocation: 'inlineScript'
+        inlineScript: |
+          set -e
+          cd $(TF_WORKING_DIR)
+          terraform init \
+            -backend-config="storage_account_name=$(TF_STORAGE_ACCOUNT)" \
+            -backend-config="container_name=$(TF_CONTAINER)" \
+            -backend-config="key=$(TF_BACKEND_KEY)"
+          terraform validate
+          terraform plan -out=tfplan
+
+    - publish: $(TF_WORKING_DIR)/tfplan
+      artifact: tfplan
+
+- stage: Apply
+  displayName: Terraform apply
+  dependsOn: Plan
+  condition: succeeded()
+  jobs:
+  - deployment: apply
+    displayName: Apply
+    environment: 'dev'   # optional: set an environment with approvals for safety
+    strategy:
+      runOnce:
+        deploy:
+          steps:
+          - download: current
+            artifact: tfplan
+          - task: TerraformInstaller@1
+            inputs:
+              terraformVersion: 'latest'
+          - task: AzureCLI@2
+            displayName: Terraform apply
+            inputs:
+              azureSubscription: 'horsemenserviceconnect'
+              scriptType: 'bash'
+              scriptLocation: 'inlineScript'
+              inlineScript: |
+                set -e
+                cd $(TF_WORKING_DIR)
+                terraform apply -auto-approve tfplan
